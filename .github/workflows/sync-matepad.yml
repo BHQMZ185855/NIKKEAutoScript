@@ -1,0 +1,38 @@
+name: Sync matepad-patched with upstream
+
+on:
+  schedule:
+    # 每天北京时间 03:20（早于平板 03:50 自动更新）
+    # 注意：GitHub Actions 的 schedule 仅在仓库默认分支上生效，请将 fork 默认分支设为 matepad-patched
+    - cron: '20 19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    # 仅在个人 fork 运行，避免误合入上游后在官方仓库触发
+    if: github.repository == 'BHQMZ185855/NIKKEAutoScript'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout matepad-patched
+        uses: actions/checkout@v4
+        with:
+          ref: matepad-patched
+          fetch-depth: 0
+          # 上游改动 .github/workflows/ 时需在 fork Secrets 配置带 repo + workflow 权限的 SYNC_TOKEN
+          token: ${{ secrets.SYNC_TOKEN || github.token }}
+
+      - name: Merge upstream/master
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/megumiss/NIKKEAutoScript.git
+          git fetch --no-tags upstream master
+          if git merge-base --is-ancestor upstream/master HEAD; then
+            echo "Already up to date with upstream/master"
+            exit 0
+          fi
+          git merge --no-edit upstream/master
+          git push origin HEAD:matepad-patched
