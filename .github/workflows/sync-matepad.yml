@@ -2,9 +2,9 @@ name: Sync matepad-patched with upstream
 
 on:
   schedule:
-    # 每天北京时间 03:20（早于平板 03:50 自动更新）
+    # 每天北京时间 03:00（早于平板 03:50 自动更新）
     # 注意：GitHub Actions 的 schedule 仅在仓库默认分支上生效，请将 fork 默认分支设为 matepad-patched
-    - cron: '20 19 * * *'
+    - cron: '0 19 * * *'
   workflow_dispatch:
 
 permissions:
