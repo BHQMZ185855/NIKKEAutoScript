@@ -50,6 +50,8 @@ class PlannedAction:
     destination_label: Optional[str] = None
     destination_xyz: Optional[Tuple[float, float, float]] = None
     destination_enemy_kind: Optional[str] = None
+    raw_target_xyz: Optional[Tuple[float, float, float]] = None
+    near_ex_label: Optional[str] = None
 
 
 class GoalPlanner:
@@ -527,7 +529,101 @@ class GoalPlanner:
             reason='no_remaining_targets',
         )
 
+    def _resolve_collectible_approach(
+        self,
+        item_pos: Tuple[float, float, float],
+        *,
+        ex_hits: int = 0,
+    ) -> Tuple[Optional[Tuple[float, float, float]], Optional[Tuple[float, float, float]], Optional[str]]:
+        """计算收集品的可行停靠点、近邻未清 EX 坐标与名称；离网过远返回 None。
+
+        对偏出路边但在 4.5u 内的贴边收集品自动投影到最近可行走三角面；若目标紧邻未清 EX
+        （<= 6.5u），向背离 EX 一侧偏移生成安全切入点；若此前已触发过 EX 弹窗（ex_hits > 0），
+        按次数切换切向偏角并拉远偏移，避免在相同角度反复擦碰 EX 触发圈。
+        """
+        walk_pos = self.navmesh.project_to_walkable(item_pos, max_dist=4.5)
+        if walk_pos is None:
+            return None, None, None
+
+        w_arr = np.asarray(walk_pos, dtype=np.float64)
+        nearest_ex_pos: Optional[Tuple[float, float, float]] = None
+        nearest_ex_label: Optional[str] = None
+        nearest_ex_dist = float('inf')
+        for st in self.world.stages:
+            if not st.is_ex:
+                continue
+            rec = self.state.stages.get(st.stage_id)
+            if rec is not None and rec.status in ('cleared', 'empty', 'dormant'):
+                continue
+            d = float(np.linalg.norm(w_arr - np.asarray(st.pos, dtype=np.float64)))
+            if d < nearest_ex_dist:
+                nearest_ex_dist = d
+                nearest_ex_pos = st.pos
+                nearest_ex_label = st.game_object
+
+        if nearest_ex_pos is not None and nearest_ex_dist <= 6.5:
+            ex_arr = np.asarray(nearest_ex_pos, dtype=np.float64)
+            away = w_arr - ex_arr
+            away_xz = np.array([away[0], 0.0, away[2]], dtype=np.float64)
+            norm = float(np.linalg.norm(away_xz))
+            if norm > 1e-3:
+                base_u = away_xz / norm
+                if ex_hits <= 0:
+                    angle_specs = ((0.0, 1.6, 2.4),)
+                elif ex_hits == 1:
+                    angle_specs = ((28.0, 2.3, 3.0), (-28.0, 2.3, 3.0), (0.0, 2.2, 3.0))
+                else:
+                    angle_specs = ((-28.0, 2.3, 3.0), (28.0, 2.3, 3.0), (0.0, 2.5, 3.2))
+                best_pt = None
+                best_ex_d = nearest_ex_dist
+                for deg, offset_r, max_shift in angle_specs:
+                    rad = float(np.deg2rad(deg))
+                    c_ang, s_ang = float(np.cos(rad)), float(np.sin(rad))
+                    rot = np.array(
+                        [base_u[0] * c_ang - base_u[2] * s_ang, 0.0, base_u[0] * s_ang + base_u[2] * c_ang],
+                        dtype=np.float64,
+                    )
+                    cand = w_arr + rot * offset_r
+                    safe_pt = self.navmesh.project_to_walkable(
+                        (float(cand[0]), float(cand[1]), float(cand[2])),
+                        max_dist=2.5,
+                    )
+                    if safe_pt is None:
+                        continue
+                    sp_arr = np.asarray(safe_pt, dtype=np.float64)
+                    if float(np.linalg.norm(sp_arr - w_arr)) > max_shift:
+                        continue
+                    ex_d = float(np.linalg.norm(sp_arr - ex_arr))
+                    if ex_d > best_ex_d:
+                        best_ex_d = ex_d
+                        best_pt = safe_pt
+                        if ex_hits > 0 and deg != 0.0:
+                            break
+                if best_pt is not None:
+                    walk_pos = best_pt
+            return walk_pos, nearest_ex_pos, nearest_ex_label
+        return walk_pos, None, None
+
+    def _path_uses_flip_portal(self, path: NavPath) -> bool:
+        """判断规划路径是否经过 portal_type=1 的单向翻转电梯。"""
+        for seg in path.segments:
+            if seg.kind == 'portal' and seg.portal_id:
+                ps = self.world.portal_set_by_id.get(seg.portal_id)
+                if ps is not None and ps.portal_type == 1:
+                    return True
+        return False
+
     def _plan_collectible(self, squad_xyz: Sequence[float]) -> PlannedAction:
+        if self.state.is_collectible_chapter_satisfied():
+            return PlannedAction(
+                kind='done',
+                target_id='collectibles_full',
+                label='本章收集品进度已满',
+                target_xyz=None,
+                path=None,
+                reason='collectibles_chapter_full',
+            )
+
         pending = [
             it for it in self.world.items
             if self.state.items[it.id].status == 'unknown'
@@ -543,42 +639,114 @@ class GoalPlanner:
                 reason='all_collectibles_processed',
             )
 
+        # 1. 为待处理收集品解析路边可行停靠点与近 EX 信息；明显离网点直接标记不可达并跳过
+        resolved = []
+        for it in pending:
+            item_rec = self.state.items[it.id]
+            approach_pos, near_ex_pos, near_ex_label = self._resolve_collectible_approach(
+                it.pos,
+                ex_hits=item_rec.ex_hits,
+            )
+            if approach_pos is None:
+                self.state.mark_item_failed(it.id, '距离可行走导航网格过远，地形不可达', immediate=True)
+                continue
+            resolved.append((it, approach_pos, near_ex_pos, near_ex_label))
+
+        if not resolved:
+            return PlannedAction(
+                kind='done',
+                target_id='collectibles_done',
+                label='本章收集品已全部处理',
+                target_xyz=None,
+                path=None,
+                reason='all_collectibles_processed',
+            )
+
+        # 2. 若小地图已观测到存活普通敌人紧邻小队或与待收集品高度重合（<= 5.0u），顺手清掉防拦路
+        alive_normals = [
+            st for st in self.state.alive_combat_stages()
+            if st.category_name == 'normal'
+        ]
+        if alive_normals:
+            sq = np.asarray(squad_xyz, dtype=np.float64)
+            for st in alive_normals:
+                st_arr = np.asarray(st.pos, dtype=np.float64)
+                near_item = any(
+                    float(np.linalg.norm(st_arr - np.asarray(ap, dtype=np.float64))) <= 5.0
+                    for _, ap, _, _ in resolved
+                )
+                if near_item or float(np.linalg.norm(st_arr - sq)) <= 6.5:
+                    epath = self._route(squad_xyz, st.pos, simplify=True)
+                    if epath is not None:
+                        return PlannedAction(
+                            kind='enemy',
+                            target_id=str(st.stage_id),
+                            label=st.game_object,
+                            target_xyz=st.pos,
+                            path=epath,
+                            reason='collectible_clear_blocking_enemy',
+                            enemy_kind=st.category_name,
+                            stage_id=st.stage_id,
+                        )
+
+        closed_doors = self.state.blocking_doors()
+        active_portals = self.state.active_portal_sets()
         reach_idx = self.navmesh.reachable_indices(
             squad_xyz,
-            [it.pos for it in pending],
-            closed_doors=self.state.blocking_doors(),
-            portal_pairs=self.state.active_portal_sets(),
+            [ap for _, ap, _, _ in resolved],
+            closed_doors=closed_doors,
+            portal_pairs=active_portals,
         )
         reachable = []
         blocked = []
-        for idx, it in enumerate(pending):
+        base_avoid_pts = self.state.alive_ex_positions()
+        base_avoid_rad = self.state.ex_avoid_radius(EX_AVOID_RADIUS)
+        for idx, (it, approach_pos, near_ex_pos, near_ex_label) in enumerate(resolved):
             if idx not in reach_idx:
-                blocked.append(it)
+                blocked.append((it, approach_pos))
                 continue
-            path = self._route(squad_xyz, it.pos, simplify=False)
+            # 即使收集品紧邻某 EX，仍保留全部存活 EX 的梯度避让，迫使前半段从 EX 外缘绕行再靠边切入
+            path = self.navmesh.find_path(
+                squad_xyz,
+                approach_pos,
+                closed_doors=closed_doors,
+                portal_pairs=active_portals,
+                avoid_points=base_avoid_pts,
+                avoid_radius=base_avoid_rad if base_avoid_pts else 0.0,
+                simplify=False,
+            )
             if path is not None:
-                reachable.append((path.distance, it, path))
+                uses_flip = 1 if self._path_uses_flip_portal(path) else 0
+                reachable.append((uses_flip, path.distance, it, approach_pos, near_ex_pos, near_ex_label, path))
             else:
-                blocked.append(it)
+                blocked.append((it, approach_pos))
 
         if reachable:
-            reachable.sort(key=lambda item: item[0])
-            _, it, path = reachable[0]
-            final_path = self._simplify_route(path)
+            # 严格先清完当前连通区（不跨翻转电梯），再跨翻转电梯，减少单向翻转后折返
+            reachable.sort(key=lambda item: (item[0], item[1]))
+            uses_flip, _, it, approach_pos, near_ex_pos, near_ex_label, path = reachable[0]
+            final_path = self.navmesh.simplify_path(
+                path,
+                closed_doors=closed_doors,
+                avoid_points=base_avoid_pts,
+                avoid_radius=base_avoid_rad if base_avoid_pts else 0.0,
+            )
             return PlannedAction(
                 kind='collectible',
                 target_id=it.id,
                 label=it.game_object,
-                target_xyz=it.pos,
+                target_xyz=approach_pos,
                 path=final_path,
-                reason='nearest_collectible',
+                reason='collectible_after_flip_portal' if uses_flip else 'nearest_collectible',
+                raw_target_xyz=it.pos,
+                near_ex_label=near_ex_label,
             )
 
         tried_triggers: set = set()
-        for it in blocked:
+        for it, approach_pos in blocked:
             unlock = self._plan_unlock_for_blocked(
                 squad_xyz,
-                it.pos,
+                approach_pos,
                 tried_triggers=tried_triggers,
                 dest_kind='collectible',
                 dest_id=it.id,
@@ -587,10 +755,13 @@ class GoalPlanner:
             if unlock is not None:
                 return unlock
 
+        # 所有剩余收集品均受阻且无可达解锁机关：标记为不可达后优雅结束本章，不阻塞跨章
+        for it, _ in blocked:
+            self.state.mark_item_failed(it.id, '受未开光幕门或单向电梯阻断，当前位置无法解锁', immediate=True)
         return PlannedAction(
-            kind='none',
-            target_id='collectibles_blocked',
-            label='剩余收集品均不可达',
+            kind='done',
+            target_id='collectibles_done',
+            label='本章可到达收集品已处理完毕',
             target_xyz=None,
             path=None,
             reason='collectibles_unreachable',

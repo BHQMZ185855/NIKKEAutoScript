@@ -353,6 +353,97 @@ class NavMesh:
         best_i = int(np.argmin(d3))
         return best_i if float(d3[best_i]) <= max_dist else -1
 
+    @staticmethod
+    def _closest_point_on_triangle(p: np.ndarray, a: np.ndarray, b: np.ndarray, c: np.ndarray) -> np.ndarray:
+        """计算 3D 点 p 到三角形 (a, b, c) 表面的欧氏最近点（Ericson Real-Time Collision Detection 算法）。"""
+        ab = b - a
+        ac = c - a
+        ap = p - a
+        d1 = float(np.dot(ab, ap))
+        d2 = float(np.dot(ac, ap))
+        if d1 <= 0.0 and d2 <= 0.0:
+            return a
+
+        bp = p - b
+        d3 = float(np.dot(ab, bp))
+        d4 = float(np.dot(ac, bp))
+        if d3 >= 0.0 and d4 <= d3:
+            return b
+
+        vc = d1 * d4 - d3 * d2
+        if vc <= 0.0 and d1 >= 0.0 and d3 <= 0.0:
+            v = d1 / (d1 - d3) if abs(d1 - d3) > 1e-12 else 0.0
+            return a + v * ab
+
+        cp = p - c
+        d5 = float(np.dot(ab, cp))
+        d6 = float(np.dot(ac, cp))
+        if d6 >= 0.0 and d5 <= d6:
+            return c
+
+        vb = d5 * d2 - d1 * d6
+        if vb <= 0.0 and d2 >= 0.0 and d6 <= 0.0:
+            w = d2 / (d2 - d6) if abs(d2 - d6) > 1e-12 else 0.0
+            return a + w * ac
+
+        va = d3 * d6 - d5 * d4
+        if va <= 0.0 and (d4 - d3) >= 0.0 and (d5 - d6) >= 0.0:
+            denom = (d4 - d3) + (d5 - d6)
+            w = (d4 - d3) / denom if abs(denom) > 1e-12 else 0.0
+            return b + w * (c - b)
+
+        denom = 1.0 / (va + vb + vc) if abs(va + vb + vc) > 1e-12 else 0.0
+        v = vb * denom
+        w = vc * denom
+        return a + ab * v + ac * w
+
+    def project_to_walkable(
+        self,
+        xyz: Sequence[float],
+        max_dist: float = 4.5,
+        inset: float = 0.25,
+    ) -> Optional[Tuple[float, float, float]]:
+        """将略偏出路边的 3D 点投影到最近可行走三角面上（略向三角中心内缩），超出 max_dist 返回 None。
+
+        用于在收集品位于草丛/路沿外侧但距路面 <= max_dist 时生成可寻路、可安全停靠的路边坐标；
+        若点已在可行走三角面内，直接返回贴面坐标。
+        """
+        if self.num_tris == 0:
+            return None
+        p = np.asarray(xyz, dtype=np.float64)
+        idxs, ys = self._inside_triangles_2d(float(p[0]), float(p[2]))
+        if len(idxs):
+            best = int(np.argmin(np.abs(ys - float(p[1]))))
+            if abs(float(ys[best]) - float(p[1])) <= 3.5:
+                return (float(p[0]), float(ys[best]), float(p[2]))
+
+        # 先按三角外接球粗筛候选，再逐个计算精确表面最近点（单次调用 <0.5ms）
+        d_center = np.linalg.norm(self.centers - p[None, :], axis=1)
+        cand_mask = d_center <= (max_dist + 25.0)
+        cand_idxs = np.flatnonzero(cand_mask)
+        if len(cand_idxs) == 0:
+            cand_idxs = np.argsort(d_center)[:min(32, self.num_tris)]
+
+        best_pt: Optional[np.ndarray] = None
+        best_tri = -1
+        best_dist = float('inf')
+        for ti in cand_idxs.tolist():
+            tri = self.tris[ti]
+            q = self._closest_point_on_triangle(p, tri[0], tri[1], tri[2])
+            d = float(np.linalg.norm(q - p))
+            if d < best_dist:
+                best_dist = d
+                best_pt = q
+                best_tri = ti
+        if best_pt is None or best_dist > max_dist:
+            return None
+        if inset > 0.0 and best_tri >= 0:
+            to_center = self.centers[best_tri] - best_pt
+            tc_len = float(np.linalg.norm(to_center))
+            if tc_len > 1e-4:
+                best_pt = best_pt + to_center * min(inset, tc_len * 0.35) / tc_len
+        return (round(float(best_pt[0]), 3), round(float(best_pt[1]), 3), round(float(best_pt[2]), 3))
+
     # ------------------------------------------------------------------
     # 动态光幕断边与 3D A* 寻路
     # ------------------------------------------------------------------
@@ -719,7 +810,8 @@ class NavMesh:
 
     def _segment_walkable_3d(self, p_start: np.ndarray, p_end: np.ndarray,
                              blocked_door_segs: Sequence[Tuple[np.ndarray, np.ndarray, float]],
-                             avoid_arr: np.ndarray, avoid_radius: float) -> bool:
+                             avoid_arr: np.ndarray, avoid_radius: float,
+                             avoid_radii: Optional[np.ndarray] = None) -> bool:
         """检查 3D 直线段是否全程贴合导航网格且未穿过关门线段或避让区（用于路径拉直）。"""
         dist = float(np.linalg.norm(p_end - p_start))
         if dist < 1e-4:
@@ -737,7 +829,12 @@ class NavMesh:
             alphas_all = np.arange(1, steps, dtype=np.float64) / steps
             pts_all = p_start[None, :] * (1.0 - alphas_all[:, None]) + p_end[None, :] * alphas_all[:, None]
             diff = pts_all[:, None, :] - avoid_arr[None, :, :]
-            if bool(np.any(np.einsum('ijk,ijk->ij', diff, diff) < avoid_radius * avoid_radius)):
+            d2 = np.einsum('ijk,ijk->ij', diff, diff)
+            if avoid_radii is not None:
+                req2 = np.square(avoid_radii)[None, :]
+                if bool(np.any(d2 < req2)):
+                    return False
+            elif bool(np.any(d2 < avoid_radius * avoid_radius)):
                 return False
 
         def _points_on_mesh_batch(batch_pts: np.ndarray) -> bool:
@@ -799,21 +896,156 @@ class NavMesh:
     def _simplify_walk_points(self, raw_pts: List[np.ndarray],
                               blocked_door_segs: Sequence[Tuple[np.ndarray, np.ndarray, float]],
                               avoid_arr: np.ndarray, avoid_radius: float) -> List[Tuple[float, float, float]]:
-        """对同层三角中心序列做贪心视线拉直（String Pulling），得到平滑简洁路点。"""
+        """对同层三角中心序列做贪心视线拉直（String Pulling），得到平滑简洁路点。
+
+        当原折线因走廊宽度限制或末端贴近不得不落入 avoid_radius 内时，按子段实际最小安全距
+        动态限定拉直下界，确保拉直不会比原折线更靠近避让点，也不会因死卡固定半径而保留锯齿质心。
+        """
         if len(raw_pts) <= 2:
             return [tuple(float(v) for v in p) for p in raw_pts]
+        has_avoid = len(avoid_arr) > 0 and avoid_radius > 0.0
+        raw_avoid_dists: Optional[np.ndarray] = None
+        if has_avoid:
+            pts_arr = np.asarray(raw_pts, dtype=np.float64)
+            raw_avoid_dists = np.linalg.norm(pts_arr[:, None, :] - avoid_arr[None, :, :], axis=2)
+
         out = [raw_pts[0]]
         anchor = 0
         n = len(raw_pts)
         while anchor < n - 1:
             farthest = anchor + 1
             for cand in range(n - 1, anchor + 1, -1):
-                if self._segment_walkable_3d(raw_pts[anchor], raw_pts[cand], blocked_door_segs, avoid_arr, avoid_radius):
+                req_radii = None
+                if raw_avoid_dists is not None:
+                    sub_min = raw_avoid_dists[anchor:cand + 1].min(axis=0)
+                    req_radii = np.maximum(0.0, np.minimum(avoid_radius, sub_min - 0.05))
+                if self._segment_walkable_3d(
+                    raw_pts[anchor],
+                    raw_pts[cand],
+                    blocked_door_segs,
+                    avoid_arr,
+                    avoid_radius,
+                    avoid_radii=req_radii,
+                ):
                     farthest = cand
                     break
             out.append(raw_pts[farthest])
             anchor = farthest
+        if has_avoid:
+            out = self._push_path_around_avoid(out, blocked_door_segs, avoid_arr, avoid_radius)
         return [tuple(float(v) for v in p) for p in out]
+
+    def _push_path_around_avoid(
+        self,
+        pts: List[np.ndarray],
+        blocked_door_segs: Sequence[Tuple[np.ndarray, np.ndarray, float]],
+        avoid_arr: np.ndarray,
+        avoid_radius: float,
+    ) -> List[np.ndarray]:
+        """对粗三角网拉直后仍擦近避让点（如大三角形质心偏内）的线段，沿径向外推插入安全绕行拐点。"""
+        if len(pts) < 2 or len(avoid_arr) == 0 or avoid_radius <= 0.0:
+            return pts
+        empty_avoid = np.zeros((0, 3), dtype=np.float64)
+        cur = list(pts)
+        for _ in range(2):
+            changed = False
+            nxt: List[np.ndarray] = [cur[0]]
+            for i in range(len(cur) - 1):
+                a = cur[i]
+                b = cur[i + 1]
+                ab = b - a
+                ab_xz = np.array([ab[0], ab[2]], dtype=np.float64)
+                ab_len2 = float(np.dot(ab_xz, ab_xz))
+                inserted = None
+                if ab_len2 >= 1.0:
+                    # 找出本段中段最靠近的避让点
+                    worst_d = avoid_radius
+                    worst_ap = None
+                    worst_proj = None
+                    for ap in avoid_arr:
+                        if abs(float(ap[1]) - 0.5 * (float(a[1]) + float(b[1]))) > 3.5:
+                            continue
+                        ap_xz = np.array([ap[0], ap[2]], dtype=np.float64)
+                        a_xz = np.array([a[0], a[2]], dtype=np.float64)
+                        t = float(np.clip(np.dot(ap_xz - a_xz, ab_xz) / ab_len2, 0.0, 1.0))
+                        # 仅对线段内部靠近避让点的情况外推；起点或终点本身贴近时交由相邻段或端点处理
+                        if t < 0.05 or t > 0.95:
+                            continue
+                        proj = a + ab * t
+                        d = float(np.hypot(proj[0] - ap[0], proj[2] - ap[2]))
+                        if d < worst_d:
+                            worst_d = d
+                            worst_ap = ap
+                            worst_proj = proj
+
+                    if worst_ap is not None and worst_proj is not None:
+                        rad_vec = np.array([worst_proj[0] - worst_ap[0], worst_proj[2] - worst_ap[2]], dtype=np.float64)
+                        rad_norm = float(np.linalg.norm(rad_vec))
+                        perp = np.array([-ab_xz[1], ab_xz[0]], dtype=np.float64)
+                        perp_norm = float(np.linalg.norm(perp))
+                        perp_u = perp / perp_norm if perp_norm > 1e-6 else np.array([1.0, 0.0])
+                        if rad_norm > 0.25:
+                            base_dir = rad_vec / rad_norm
+                            dirs = [
+                                base_dir,
+                                np.array([base_dir[0] * 0.906 - base_dir[1] * 0.423, base_dir[0] * 0.423 + base_dir[1] * 0.906]),
+                                np.array([base_dir[0] * 0.906 + base_dir[1] * 0.423, -base_dir[0] * 0.423 + base_dir[1] * 0.906]),
+                                perp_u,
+                                -perp_u,
+                            ]
+                        else:
+                            dirs = [perp_u, -perp_u]
+
+                        ref_y = float(worst_proj[1])
+                        target_radii = [
+                            avoid_radius + 0.6,
+                            avoid_radius,
+                            max(worst_d + 1.5, avoid_radius - 1.0),
+                            max(worst_d + 0.8, avoid_radius - 2.0),
+                        ]
+                        best_cand = None
+                        best_clear = worst_d + 0.35
+                        for r_try in target_radii:
+                            if r_try <= best_clear:
+                                continue
+                            for d_vec in dirs:
+                                cx = float(worst_ap[0] + d_vec[0] * r_try)
+                                cz = float(worst_ap[2] + d_vec[1] * r_try)
+                                on_m, gy = self.point_on_mesh([cx, cz], ref_y=ref_y, tol_xz=0.45)
+                                if not on_m or abs(gy - ref_y) > 1.5:
+                                    continue
+                                cand = np.array([cx, gy, cz], dtype=np.float64)
+                                if not (
+                                    self._segment_walkable_3d(a, cand, blocked_door_segs, empty_avoid, 0.0)
+                                    and self._segment_walkable_3d(cand, b, blocked_door_segs, empty_avoid, 0.0)
+                                ):
+                                    continue
+                                # 评估新两段相对 worst_ap 的实际最小净空，必须严格大于原线段净空
+                                seg_clear = float('inf')
+                                for sa, sb in ((a, cand), (cand, b)):
+                                    sab = sb - sa
+                                    sab_xz = np.array([sab[0], sab[2]], dtype=np.float64)
+                                    l2 = float(np.dot(sab_xz, sab_xz))
+                                    tt = 0.0 if l2 < 1e-9 else float(np.clip(
+                                        np.dot(np.array([worst_ap[0] - sa[0], worst_ap[2] - sa[2]]), sab_xz) / l2,
+                                        0.0, 1.0,
+                                    ))
+                                    pp = sa + sab * tt
+                                    seg_clear = min(seg_clear, float(np.hypot(pp[0] - worst_ap[0], pp[2] - worst_ap[2])))
+                                if seg_clear > best_clear:
+                                    best_clear = seg_clear
+                                    best_cand = cand
+                            if best_cand is not None and best_clear >= avoid_radius - 0.1:
+                                break
+                        inserted = best_cand
+                if inserted is not None:
+                    nxt.append(inserted)
+                    changed = True
+                nxt.append(b)
+            cur = nxt
+            if not changed:
+                break
+        return cur
 
     def can_reach(
         self,
@@ -937,12 +1169,32 @@ class NavMesh:
         portal_edges = self._portal_graph_edges(portal_pairs)
         avoid_arr = np.asarray(avoid_points, dtype=np.float64).reshape(-1, 3) if len(avoid_points) else np.zeros((0, 3))
 
-        # 预处理避让惩罚（如 EX 关周围加高通行代价而非彻底抹除，必要时允许绕行）
-        tri_penalty = np.zeros(self.num_tris, dtype=np.float64)
-        if len(avoid_arr) and avoid_radius > 0.0:
+        # 预处理避让惩罚：按单位步长加权并随距离连续递增（核心禁区极高斜率、外围平方衰减），
+        # 避免平坦步进惩罚在避让半径大于走廊宽度时反而奖励“穿 EX 中心少踩三角形”的反转路线。
+        has_avoid = len(avoid_arr) > 0 and avoid_radius > 0.0
+        core_r = min(5.4, avoid_radius * 0.85) if has_avoid else 0.0
+        buf_span = max(avoid_radius - core_r, 1.0) if has_avoid else 1.0
+        tri_penalty_rate = np.zeros(self.num_tris, dtype=np.float64)
+        if has_avoid:
             for ap in avoid_arr:
                 d = np.linalg.norm(self.centers - ap[None, :], axis=1)
-                tri_penalty = np.where(d < avoid_radius, tri_penalty + 80.0, tri_penalty)
+                inside = d < avoid_radius
+                if np.any(inside):
+                    norm_buf = np.clip((avoid_radius - d) / buf_span, 0.0, 1.0)
+                    core_extra = np.clip((core_r - d) / max(core_r, 1.0), 0.0, 1.0)
+                    rate = 18.0 * (norm_buf ** 2) + np.where(d < core_r, 80.0 + 180.0 * core_extra, 0.0)
+                    tri_penalty_rate = np.where(inside, tri_penalty_rate + rate, tri_penalty_rate)
+
+        def _point_avoid_rate(pt: np.ndarray) -> float:
+            total = 0.0
+            for ap in avoid_arr:
+                dist_ap = float(np.linalg.norm(pt - ap))
+                if dist_ap < avoid_radius:
+                    nb = (avoid_radius - dist_ap) / buf_span
+                    total += 18.0 * nb * nb
+                    if dist_ap < core_r:
+                        total += 80.0 + 180.0 * (core_r - dist_ap) / max(core_r, 1.0)
+            return total
 
         start_2d = start[[0, 2]]
         goal_2d = goal[[0, 2]]
@@ -1001,7 +1253,15 @@ class NavMesh:
                 if nxt_state in closed_set:
                     continue
                 nxt_ti = nxt_state[0]
-                ng = cur_g + step_cost + (0.0 if pinfo is not None else float(tri_penalty[nxt_ti]))
+                if pinfo is not None or not has_avoid:
+                    avoid_cost = 0.0
+                else:
+                    edge_rate = max(
+                        0.5 * (float(tri_penalty_rate[cur_ti]) + float(tri_penalty_rate[nxt_ti])),
+                        _point_avoid_rate(trans_pt),
+                    )
+                    avoid_cost = edge_rate * max(step_cost, 0.5)
+                ng = cur_g + step_cost + avoid_cost
                 if ng < g_score.get(nxt_state, math.inf):
                     g_score[nxt_state] = ng
                     state_pt[nxt_state] = nxt_pt
