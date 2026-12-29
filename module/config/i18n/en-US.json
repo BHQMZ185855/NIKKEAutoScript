@@ -1012,17 +1012,9 @@
       "name": "Conversation",
       "help": "Automatically choose the correct dialog options with near-100% accuracy(Only zh-CN)"
     },
-    "OnlyFavourite": {
-      "name": "Only converse with favorites",
-      "help": ""
-    },
     "OnlyLogsNotMax": {
       "name": "Only converse when logs are not full",
-      "help": "Only converse with NIKKE whose conversation logs are under 20. Recommend enabling 'Only converse with favorites' as well"
-    },
-    "ForceConsultation": {
-      "name": "Force consultation",
-      "help": "Converse regardless of bond rank and log count"
+      "help": "Prioritize NIKKE whose conversation logs are under 20 when enabled, or NIKKE with unfilled bond rank or logs when disabled; remaining opportunities are cleared afterward"
     }
   },
   "BlaAuth": {
@@ -1415,15 +1407,19 @@
       "name": "Campaign settings",
       "help": ""
     },
-    "DebugMode": {
-      "name": "Debug mode",
-      "help": "Off by default. Save screenshots, events and offline replays for each campaign run to help diagnose issues.\nSave location: log/campaign/runs/<timestamp>_<random-suffix>/ (scene handoff in log/campaign/scenes/runs/)\nAfter the task ends, open index.html in that folder to view the replay."
-    },
     "Mode": {
       "name": "Run mode",
       "help": "Campaign advances the main story from the current chapter. Cleanup scans all chapters of the current difficulty in the chapter dialog, then clears unfinished EX stages and mobs from the lowest chapter upward.",
       "story": "Campaign",
       "cleanup": "Cleanup"
+    },
+    "AutoEx": {
+      "name": "Auto EX",
+      "help": "Enabled by default. Campaign and Cleanup clear EX stages when enabled; when disabled, EX stages are skipped and avoided."
+    },
+    "DebugMode": {
+      "name": "Debug mode",
+      "help": "Off by default. Save screenshots, events and offline replays for each campaign run to help diagnose issues.\nSave location: log/campaign/runs/<timestamp>_<random-suffix>/ (scene handoff in log/campaign/scenes/runs/)\nAfter the task ends, open index.html in that folder to view the replay."
     }
   },
   "CampaignCollectibleSettings": {

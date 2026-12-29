@@ -37,6 +37,8 @@ MAX_BRING_INTO_VIEW_PANS = 14
 FIELD_CLAMPED_BOUNDS = (60.0, 90.0, 1716.0, 910.0)
 # 步行卡阻时用于判定“是否撞上误以为已开的门”的 3D 搜索半径（世界单位）
 DOOR_STALL_HEAL_RADIUS = 4.5
+# 实际经过电梯时，ONNX 起终点状态用于直接放行的置信度门槛
+PORTAL_ROLE_CONFIRM_CONF = 0.75
 
 
 @dataclass(frozen=True)
@@ -246,8 +248,9 @@ class Navigator:
         当 verify_global_on_settle=True（如步行逼近传送门可能自动跃迁）或途中发生过定位丢失/全局回退时，
         停稳返回前强制做一次无 Warm-Start 的全局定位复核；若全局定位落入对称地形歧义则返回 `'ambiguous'`，
         交由上层展开大地图多帧消歧，避免被旧入口侧 Warm-Start 误吸附。
+        `timeout` 限制连续无有效定位进展的等待；观测到新的站位会重新计时，避免绕障移动被固定总时长提前打断。
         """
-        t0 = time.monotonic()
+        last_progress_at = time.monotonic()
         last_sq: Optional[np.ndarray] = None
         stable = 0
         no_squad_polls = 0
@@ -277,7 +280,7 @@ class Navigator:
             full_obs = self.session.enrich_scene(field_bgr, cur_obs)
             return status_name, full_obs
 
-        while time.monotonic() - t0 < timeout:
+        while time.monotonic() - last_progress_at < timeout:
             self.session.pause(0.38)
             field = self.session.capture_field()
             if stop_on_battle and self.session.battle_popup_visible(field):
@@ -318,6 +321,7 @@ class Navigator:
                     return _finalize(field, obs, 'settled')
             else:
                 stable = 0
+                last_progress_at = time.monotonic()
             last_sq = sq
         if last_obs is not None and last_field is not None and last_obs.accepted:
             if verify_global_on_settle or had_lost_frame:
@@ -472,6 +476,7 @@ class Navigator:
         portal_set_id: Optional[str],
         obs: FrameObservation,
         context: str,
+        used_reversed: Optional[bool] = None,
     ) -> Optional[MoveOutcome]:
         """电梯受阻或点击无跃迁时统一执行未通电标回 / 单向翻转电梯方向自愈。"""
         if portal_set_id is None:
@@ -479,7 +484,7 @@ class Navigator:
         if self.session.state.mark_portal_locked(portal_set_id):
             logger.warning(f'电梯 {portal_set_id} {context}，已标回未通电状态并重算先踩绑定机关。')
             return MoveOutcome(status='blocked', observation=obs, reason='portal_locked_recheck')
-        if self.session.state.mark_portal_stalled_flip(portal_set_id):
+        if self.session.state.mark_portal_stalled_flip(portal_set_id, used_reversed=used_reversed):
             logger.warning(f'单向翻转电梯 {portal_set_id} {context}，已翻转有效方向并重新规划。')
             return MoveOutcome(status='blocked', observation=obs, reason='portal_direction_flipped')
         return None
@@ -584,6 +589,15 @@ class Navigator:
             next_is_portal = next_seg is not None and next_seg.kind == 'portal'
             seg_tol = PORTAL_APPROACH_TOL_WORLD if next_is_portal else arrival_tol
 
+            if next_is_portal and next_seg.enter_pos is not None:
+                role = self._observed_portal_role(next_seg.portal_id, next_seg.enter_pos, obs)
+                if role == 'end' and self.session.state.mark_portal_stalled_flip(
+                    next_seg.portal_id,
+                    used_reversed=self._portal_used_reversed(next_seg.portal_id, next_seg.enter_pos),
+                ):
+                    logger.warning(f'电梯 {next_seg.portal_id} 当前入口经 ONNX 确认为 end，翻转方向并重新规划。')
+                    return MoveOutcome(status='blocked', observation=obs, reason='portal_entry_closed')
+
             while steps < max_steps:
                 if not obs.accepted or obs.squad_xyz is None:
                     return MoveOutcome(status='lost', observation=obs, reason='lost_localization')
@@ -596,7 +610,10 @@ class Navigator:
                             f'（距出口 {d_exit:.1f}），跳过后续传送段。'
                         )
                         if next_seg.portal_id is not None:
-                            self.session.state.mark_portal_used(next_seg.portal_id)
+                            self.session.state.mark_portal_used(
+                                next_seg.portal_id,
+                                used_reversed=self._portal_used_reversed(next_seg.portal_id, next_seg.enter_pos),
+                            )
                         skip_next_portal = True
                         break
                 rem = float(np.linalg.norm(seg_goal - sq))
@@ -710,7 +727,10 @@ class Navigator:
                         sq_now = np.asarray(obs.squad_xyz, dtype=np.float64)
                         if next_is_portal and next_seg is not None and rem <= 8.0:
                             healed_portal = self._try_heal_stalled_portal(
-                                next_seg.portal_id, obs, '入口旁连续停滞'
+                                next_seg.portal_id,
+                                obs,
+                                '入口旁连续停滞',
+                                used_reversed=self._portal_used_reversed(next_seg.portal_id, next_seg.enter_pos),
                             )
                             if healed_portal is not None:
                                 return healed_portal
@@ -752,6 +772,37 @@ class Navigator:
                 return (float(p.screen_uv[0]), float(p.screen_uv[1]))
         return None
 
+    def _portal_used_reversed(self, portal_set_id: Optional[str], enter_pos: Sequence[float]) -> Optional[bool]:
+        """按实际入口坐标判断本次使用的是电梯原生方向还是翻转方向。"""
+        pair = self.session.world.portal_set_by_id.get(portal_set_id)
+        if pair is None or pair.portal_type != 1:
+            return None
+        enter = np.asarray(enter_pos, dtype=np.float64)
+        dist_enter = float(np.linalg.norm(np.asarray(pair.enter_pos, dtype=np.float64) - enter))
+        dist_exit = float(np.linalg.norm(np.asarray(pair.exit_pos, dtype=np.float64) - enter))
+        return bool(dist_exit < dist_enter)
+
+    def _observed_portal_role(
+        self,
+        portal_set_id: Optional[str],
+        enter_pos: Tuple[float, float, float],
+        obs: FrameObservation,
+    ) -> Optional[str]:
+        """返回本次规划入口的实测 start/end；仅接受高置信度且端点 ID 匹配的结果。"""
+        pair = self.session.world.portal_set_by_id.get(portal_set_id)
+        if pair is None or not obs.portals:
+            return None
+        enter = np.asarray(enter_pos, dtype=np.float64)
+        dist_enter = float(np.linalg.norm(np.asarray(pair.enter_pos, dtype=np.float64) - enter))
+        dist_exit = float(np.linalg.norm(np.asarray(pair.exit_pos, dtype=np.float64) - enter))
+        target_id = pair.enter_id if dist_enter <= dist_exit else pair.exit_id
+        for portal in obs.portals:
+            if portal.portal_id != target_id or portal.confidence < PORTAL_ROLE_CONFIRM_CONF:
+                continue
+            if portal.role in ('start', 'end'):
+                return portal.role
+        return None
+
     def _cross_portal(
         self,
         portal_set_id: Optional[str],
@@ -773,6 +824,18 @@ class Navigator:
                 click_uv, cur_obs = self.bring_into_view(enter_pos, cur_obs)
             if click_uv is None:
                 return MoveOutcome(status='stalled', observation=cur_obs, reason='portal_not_in_view')
+
+            role = self._observed_portal_role(portal_set_id, enter_pos, cur_obs)
+            if role == 'end':
+                if self.session.state.mark_portal_stalled_flip(
+                    portal_set_id,
+                    used_reversed=self._portal_used_reversed(portal_set_id, enter_pos),
+                ):
+                    logger.warning(f'电梯 {portal_set_id} 当前入口经 ONNX 确认为 end，翻转方向并重新规划。')
+                    return MoveOutcome(status='blocked', observation=cur_obs, reason='portal_entry_closed')
+            else:
+                if role is None:
+                    logger.info(f'电梯 {portal_set_id} 当前入口未获得可靠 ONNX 状态，点击实测。')
 
             logger.info(
                 f'通过传送门（第 {attempt}/{max_portal_attempts} 次）：点击入口 ({click_uv[0]:.0f}, {click_uv[1]:.0f})，'
@@ -798,7 +861,10 @@ class Navigator:
                     if dist_exit <= 15.0 and (dist_enter > 4.0 or dist_exit < dist_enter):
                         logger.info(f'传送门跃迁完成：小队已抵达出口附近 {np.round(sq, 1).tolist()}（距出口 {dist_exit:.1f}）。')
                         if portal_set_id is not None:
-                            self.session.state.mark_portal_used(portal_set_id)
+                            self.session.state.mark_portal_used(
+                                portal_set_id,
+                                used_reversed=self._portal_used_reversed(portal_set_id, enter_pos),
+                            )
                         return MoveOutcome(status='arrived', observation=new_obs)
                     last_poll_accepted = True
                 else:
@@ -818,11 +884,19 @@ class Navigator:
                             f'（距出口 {dist_exit:.1f}）。'
                         )
                         if portal_set_id is not None:
-                            self.session.state.mark_portal_used(portal_set_id)
+                            self.session.state.mark_portal_used(
+                                portal_set_id,
+                                used_reversed=self._portal_used_reversed(portal_set_id, enter_pos),
+                            )
                         return MoveOutcome(status='arrived', observation=resolved)
 
         # 若三次点击均未传送：优先对机关绑定电梯标回 locked，否则对 portal_type=1 单向翻转电梯翻转朝向
-        healed_portal = self._try_heal_stalled_portal(portal_set_id, cur_obs, '三次点击未触发跃迁')
+        healed_portal = self._try_heal_stalled_portal(
+            portal_set_id,
+            cur_obs,
+            '三次点击未触发跃迁',
+            used_reversed=self._portal_used_reversed(portal_set_id, enter_pos),
+        )
         if healed_portal is not None:
             return healed_portal
         return MoveOutcome(status='stalled', observation=cur_obs, reason='portal_transfer_timeout')

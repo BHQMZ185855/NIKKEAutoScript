@@ -167,9 +167,7 @@ class GeneratedConfig:
     OpponentSelection_SelectionStrategy = 'Min'  # Max, Middle, Min
 
     # Group `Conversation`
-    Conversation_OnlyFavourite = False
     Conversation_OnlyLogsNotMax = False
-    Conversation_ForceConsultation = False
 
     # Group `BlaAuth`
     BlaAuth_UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
@@ -249,8 +247,9 @@ class GeneratedConfig:
     Overclock_ModifierList = 'ENEMY_WEAPON_UP_3\nENEMY_ARMOR_UP_3\nENEMY_VITALS_UP_3\nNO_RECYCLING\nAGGRESSIVE_TACTICS\nRUSH_HOUR_3\nRELEVANT_PERSONNEL_ONLY'
 
     # Group `CampaignSettings`
-    CampaignSettings_DebugMode = False
     CampaignSettings_Mode = 'story'  # story, cleanup
+    CampaignSettings_AutoEx = True
+    CampaignSettings_DebugMode = False
 
     # Group `CampaignCollectibleSettings`
     CampaignCollectibleSettings_DebugMode = False

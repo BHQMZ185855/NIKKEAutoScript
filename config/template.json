@@ -255,9 +255,7 @@
       "MonthlyTime": "04:00"
     },
     "Conversation": {
-      "OnlyFavourite": false,
-      "OnlyLogsNotMax": false,
-      "ForceConsultation": false
+      "OnlyLogsNotMax": false
     },
     "Storage": {
       "Storage": {}
@@ -935,8 +933,9 @@
   },
   "AutoMainStory": {
     "CampaignSettings": {
-      "DebugMode": false,
-      "Mode": "story"
+      "Mode": "story",
+      "AutoEx": true,
+      "DebugMode": false
     },
     "Storage": {
       "Storage": {}

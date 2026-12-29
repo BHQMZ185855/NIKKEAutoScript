@@ -265,7 +265,8 @@ class Campaign(ModuleBase):
             purpose = 'collectible' if cmd in ('AutoMainCollectible', 'auto_main_collectible') else 'story'
         if purpose == 'story' and getattr(self.config, 'CampaignSettings_Mode', 'story') == 'cleanup':
             purpose = 'cleanup'
-        self.clear_side_stages = purpose in ('story', 'cleanup')
+        auto_ex = bool(getattr(self.config, 'CampaignSettings_AutoEx', True))
+        self.clear_side_stages = purpose in ('story', 'cleanup') and auto_ex
         mode_labels = {'story': '自动主线剧情', 'collectible': '自动主线收集品', 'cleanup': '自动主线补漏'}
         logger.hr(cmd or purpose, level=1)
         logger.info(f'推图模式：{mode_labels[purpose]}（command={cmd}）')
@@ -286,6 +287,9 @@ class Campaign(ModuleBase):
         visited_cleanup_chapters = set()
         cleanup_select = purpose == 'cleanup'
         states_by_key = {}
+        cleanup_progress = {}
+        cleanup_cards = {}
+        cleanup_next_chapter = None
         home_restarts = 0
 
         try:
@@ -301,7 +305,11 @@ class Campaign(ModuleBase):
                             page_session,
                             confirmed_identity[1],
                             visited_cleanup_chapters,
+                            progress_out=cleanup_progress,
+                            cards_cache=cleanup_cards,
+                            start_chapter=cleanup_next_chapter,
                         )
+                        cleanup_next_chapter = None
                         cleanup_select = False
                         if next_ch is None:
                             logger.info(f'自动主线补漏结束，累计耗时 {watch}。')
@@ -331,6 +339,8 @@ class Campaign(ModuleBase):
                                 retry_likely=False,
                             )
                         states_by_key[state_key] = state
+                    if purpose == 'cleanup':
+                        state.set_cleanup_progress(cleanup_progress)
 
                     if purpose == 'collectible' and collectible_store is not None:
                         cur_bgr = cv2.cvtColor(self.device.image, cv2.COLOR_RGB2BGR)
@@ -457,8 +467,9 @@ class Campaign(ModuleBase):
                             )
                         if purpose == 'cleanup':
                             visited_cleanup_chapters.add(chapter)
+                            cleanup_next_chapter = chapter + 1
                             cleanup_select = True
-                            logger.info(f'第 {chapter} 章补漏处理结束，重新扫描章节进度。')
+                            logger.info(f'第 {chapter} 章补漏处理结束，从缓存选择下一补漏章节。')
                         # 普通/困难/剧情主线清空后交由场景控制器检查 MISSION CLEAR / 换章
                         self.scene_controller.activate()
                         continue
