@@ -52,7 +52,6 @@ class ShopBase(UI):
         # 确保进入指定商店页面
         logger.hr(f'{check.name.split("_")[:1][0]} SHOP', 2)
         confirm_timer = Timer(2, 3).start()
-        click_timer = Timer(0.3)
         while 1:
             if skip_first_screenshot:
                 skip_first_screenshot = False
@@ -67,8 +66,7 @@ class ShopBase(UI):
                 raise ShiftyShopReplaced
 
             # 点击进入商店按钮
-            if click_timer.reached() and self.appear_then_click(button, offset=(5, 5), interval=5):
-                click_timer.reset()
+            if self.appear_then_click(button, offset=(5, 5), interval=5):
                 confirm_timer.reset()
                 continue
 
@@ -126,14 +124,15 @@ class ShopBase(UI):
                 and self.appear(PURCHASE_CHECK, offset=(5, 5), static=False)
             )
             if (
-                click_timer.reached()
-                and max_clicks < 3
+                max_clicks < 2
                 and (not purchased or can_retry_max)
-                and self.appear_then_click(MAX, offset=30, threshold=0.9, interval=1)
+                and self.appear(MAX, offset=30, threshold=0.9)
             ):
-                max_clicks += 1
-                self.device.sleep(0.3)
-                click_timer.reset()
+                # MAX 可见时等待冷却结束，避免 BUY 抢跑；没有 MAX 的单件商品仍可购买。
+                if click_timer.reached() and self.appear_then_click(MAX, offset=30, threshold=0.9, interval=0.5):
+                    max_clicks += 1
+                    self.device.sleep(0.3)
+                    click_timer.reset()
                 continue
 
             # 点击确认购买按钮
@@ -211,6 +210,8 @@ class ShopBase(UI):
                         if check_price and not self.check_product_price(product):
                             skip_first_screenshot = True
                             self.device.image = mask_area(self.device.image, product.button)
+                            # 立即匹配遮蔽后的截图，避免新截图导致反复选中同一个价格不符的商品
+                            self.interval_timer[product.name].clear()
                             continue
                         if click_timer.reached():
                             self.device.click(product)

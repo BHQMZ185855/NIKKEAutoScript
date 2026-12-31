@@ -27,7 +27,7 @@ class GeneratedConfig:
     # Group `Emulator`
     Emulator_Serial = 'auto'
     Emulator_PackageName = 'com.proximabeta.nikke'  # com.proximabeta.nikke, com.gamamobi.nikke, com.proximabeta.nikke, com.gamamobi.nikke
-    Emulator_ScreenshotMethod = 'DroidCast'  # DroidCast, ADB
+    Emulator_ScreenshotMethod = 'DroidCast'  # DroidCast, ScreenCapture, ADB
     Emulator_ControlMethod = 'minitouch'  # minitouch, uiautomator2, ADB, MaaTouch
     Emulator_AdbRestart = False
     Emulator_ScreenshotInterval = 0.5
@@ -57,6 +57,7 @@ class GeneratedConfig:
     PCClient_ScreenRotate = False
     PCClient_CloseAutoHdr = True
     PCClient_DisableVoice = False
+    PCClient_AutoRestoreResolution = False
 
     # Group `Vdd`
     Vdd_VddScreen = False
@@ -84,6 +85,7 @@ class GeneratedConfig:
     Optimization_ClickRandomOffset = 5
     Optimization_WhenTaskQueueEmpty = 'goto_main'  # stay_there, goto_main, close_game, run_script
     Optimization_ScriptPath = None
+    Optimization_SaveDebugScreenshot = False
 
     # Group `Log`
     Log_RetentionDays = 30
@@ -119,7 +121,8 @@ class GeneratedConfig:
 
     # Group `GeneralShop`
     GeneralShop_enable = True
-    GeneralShop_priority = 'GRATIS > CORE_DUST_CASE > ORNAMENT'  # GRATIS, CORE_DUST_CASE, ORNAMENT
+    GeneralShop_priority = 'GRATIS > CORE_DUST_CASE > ORNAMENT'  # GRATIS, CORE_DUST_CASE, BATTLE_DATA_SET_CASE, ORNAMENT
+    GeneralShop_gemPriority = None  # CORE_DUST_CASE, CREDIT_CASE, BATTLE_DATA_SET_CASE
 
     # Group `ArenaShop`
     ArenaShop_enable = False

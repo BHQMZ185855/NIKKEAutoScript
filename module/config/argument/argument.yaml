@@ -48,7 +48,7 @@ Emulator:
     option: [ com.proximabeta.nikke, com.gamamobi.nikke, ]
   ScreenshotMethod:
     value: DroidCast
-    option: [ DroidCast, ADB ]
+    option: [ DroidCast, ScreenCapture, ADB ]
   ControlMethod:
     value: minitouch
     option: [ minitouch, uiautomator2, ADB, MaaTouch ]
@@ -120,6 +120,7 @@ PCClient:
   ScreenRotate: false
   CloseAutoHdr: true
   DisableVoice: false
+  AutoRestoreResolution: false
 Vdd:
   VddScreen: false
   VddType:
@@ -186,6 +187,7 @@ Optimization:
       enabled: true
       mode: file
       accept: [ .bat, .ps1, .exe, .sh ]
+  SaveDebugScreenshot: false
 Log:
   # 已迁移到部署页（deploy.yaml LogRetentionDays），此处保留定义以兼容旧实例配置的回退读取
   RetentionDays:
@@ -235,7 +237,11 @@ GeneralShop:
   priority:
     value: 'GRATIS > CORE_DUST_CASE > ORNAMENT'
     type: priority
-    option: [ GRATIS, CORE_DUST_CASE, ORNAMENT ]
+    option: [ GRATIS, CORE_DUST_CASE, CORE_DUST, BATTLE_DATA_SET_CASE, BATTLE_DATA_SET, ORNAMENT ]
+  gemPriority:
+    value: ''
+    type: priority
+    option: [ CREDIT, CORE_DUST, CORE_DUST_CASE, CREDIT_CASE, BATTLE_DATA_SET_CASE, MID_QUALITY_MOLD, HIGH_QUALITY_TICKET ]
 ArenaShop:
   enable: false
   AutoFillCodeManual: false

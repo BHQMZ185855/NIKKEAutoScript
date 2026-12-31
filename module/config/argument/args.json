@@ -59,6 +59,10 @@
             ".sh"
           ]
         }
+      },
+      "SaveDebugScreenshot": {
+        "type": "checkbox",
+        "value": false
       }
     },
     "Log": {
@@ -129,6 +133,7 @@
         "value": "DroidCast",
         "option": [
           "DroidCast",
+          "ScreenCapture",
           "ADB"
         ]
       },
@@ -387,6 +392,10 @@
         "value": true
       },
       "DisableVoice": {
+        "type": "checkbox",
+        "value": false
+      },
+      "AutoRestoreResolution": {
         "type": "checkbox",
         "value": false
       }
@@ -1213,7 +1222,23 @@
         "option": [
           "GRATIS",
           "CORE_DUST_CASE",
+          "CORE_DUST",
+          "BATTLE_DATA_SET_CASE",
+          "BATTLE_DATA_SET",
           "ORNAMENT"
+        ]
+      },
+      "gemPriority": {
+        "type": "priority",
+        "value": "",
+        "option": [
+          "CREDIT",
+          "CORE_DUST",
+          "CORE_DUST_CASE",
+          "CREDIT_CASE",
+          "BATTLE_DATA_SET_CASE",
+          "MID_QUALITY_MOLD",
+          "HIGH_QUALITY_TICKET"
         ]
       }
     },
